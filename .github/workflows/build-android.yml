@@ -1,0 +1,61 @@
+name: Build Android glslangValidator
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Update glslang sources
+        run: ./update_glslang_sources.py
+
+      - name: Build Android executables
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          cmake_lists = Path("CMakeLists.txt")
+          source = cmake_lists.read_text()
+          old = "if (IOS OR ANDROID)\n    set(ENABLE_GLSLANG_BINARIES OFF)"
+          new = "if ((IOS OR ANDROID) AND NOT ENABLE_GLSLANG_BINARIES)\n    set(ENABLE_GLSLANG_BINARIES OFF)"
+          if source.count(old) != 1:
+              raise SystemExit("Could not find the expected Android CLI-disable block")
+          cmake_lists.write_text(source.replace(old, new, 1))
+          PY
+
+          llvm_strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          test -x "$llvm_strip"
+
+          for abi in arm64-v8a armeabi-v7a; do
+            build_dir="build/$abi"
+            cmake -S . -B "$build_dir" \
+              -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DANDROID_ABI="$abi" \
+              -DANDROID_STL=c++_static \
+              -DBUILD_SHARED_LIBS=OFF \
+              -DENABLE_GLSLANG_BINARIES=ON \
+              -DENABLE_CTEST=OFF \
+              -DALLOW_EXTERNAL_SPIRV_TOOLS=OFF
+            cmake --build "$build_dir" --target glslang-standalone --parallel
+
+            executable="$build_dir/StandAlone/glslang"
+            test -x "$executable"
+            install -D -m 755 "$executable" "jniLibs/$abi/libglslangValidator.so"
+            "$llvm_strip" "jniLibs/$abi/libglslangValidator.so"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-glslangValidator
+          path: jniLibs/
+          if-no-files-found: error
